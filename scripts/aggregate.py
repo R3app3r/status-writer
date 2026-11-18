@@ -1,17 +1,23 @@
-"""Aggregate projects/*/status.md into one planner-readable summary.md.
+"""Aggregate projects/*/status.md into summary.md (planner) and summary.html (people).
 
-Usage:  python scripts/aggregate.py [--root STATUS_ROOT]
+Usage:  python scripts/aggregate.py [--root STATUS_ROOT] [--no-commit] [--no-html] [--no-push] [--today YYYY-MM-DD]
 Root: --root, else the STATUS_ROOT environment variable, else the folder above scripts/.
-Idempotent: output depends only on the status files, and summary.md is
-rewritten only when its content changes.
-
-Requires: PyYAML
+Output depends only on the status files and today's date; files are rewritten
+only when their content changes, so same-day reruns are no-ops.
+With STATUS_GDRIVE_DEST set (any rclone destination, e.g. a Google Drive remote), the outputs are then copied there.
+Exit codes: 0 ok, 1 a status file could not be read, 2 config or write error.
 """
 import argparse
 import datetime as dt
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
@@ -25,10 +31,65 @@ REQUIRED = [
     "project", "last_updated", "status", "progress", "next_actions", "blockers",
     "effort_estimate", "priority", "last_session", "notes_for_planner",
 ]
+OPTIONAL = ["repo", "hours_left", "deadlines"]
 STATUSES = ["blocked", "active", "paused", "done"]  # also the sort order
-EFFORTS = {"low", "medium", "high"}
+EFFORT_HOURS = {"low": 4, "medium": 16, "high": 40}  # fallback when hours_left is missing
 MAX_BODY_WORDS = 200
+MAX_ACTIONS = 5
+MAX_FILE_BYTES = 8 * 1024
+STALE_DAYS = 14
+DUE_SOON_DAYS = 14
+TABLE_ACTIONS = 3
+WEEK_HOURS = 20  # hours of work per week: the pace of the forecast and planned dates
+TASK_REGISTRY = "tasks.json"  # task serial numbers, see calendar_sync.py
+GIT_TIMEOUT = 5
+PUSH_TIMEOUT = 60
+AUTO_COMMIT_RE = r"^status [0-9]{4}-[0-9]{2}-[0-9]{2}"  # commit() messages
 
+OWNER_RE = re.compile(r"^(me|client)\s*:\s*", re.I)
+SECURITY_RE = re.compile(
+    r"\b(secrets?|passwords?|credentials?|leak(?:ed|s)?|exposed|rotate|vulnerab\w*|CVE-\d{4}-\d+)\b", re.I)
+DEADLINE_RE = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*[:\-]?\s*(.*)$")
+SECRET_RES = [
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|token)\s*[:=]\s*[^\s'\"]{6,}"),
+]
+LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])")  # paths/kebab names have separators
+NO_REDACT = {"repo"}  # filesystem paths, never shown as secrets
+
+
+@dataclass
+class Project:
+    name: str
+    meta: dict
+    body: str = ""
+    warnings: list = field(default_factory=list)
+    actions: list = field(default_factory=list)    # (owner, text), owner: me | client | claude
+    blockers: list = field(default_factory=list)
+    deadlines: list = field(default_factory=list)  # (date, text), sorted
+    hours: float = 0.0
+    hours_est: bool = False
+    drift: str = ""
+    stale_days: int = 0
+    security: list = field(default_factory=list)
+    secrets: int = 0
+
+    @property
+    def status(self):
+        return self.meta.get("status") if self.meta.get("status") in STATUSES else "?"
+
+    @property
+    def priority(self):
+        p = self.meta.get("priority")
+        return p if isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 5 else None
+
+
+# ---------- env ----------
 
 def expand(value):
     """Expand ${VAR} references from os.environ (repeated for nested refs)."""
@@ -43,7 +104,6 @@ def expand(value):
 def load_env(path):
     """Minimal .env loader. Existing env vars win."""
     if not path.is_file():
-        print(f"note: {path} not found, using defaults")
         return
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -53,10 +113,32 @@ def load_env(path):
         os.environ.setdefault(key, value.strip('"').strip("'"))
 
 
-def env_path(key, default):
-    # Values may hold unexpanded ${VAR} text (e.g. set as Windows env vars).
-    return Path(expand(os.environ.get(key, str(default))))
+def env_path(key, default, must_exist):
+    """Path from env (with ${VAR} expansion), or default when unset or pointing nowhere.
 
+    A stale value (e.g. the folder was moved) falls back to the default with a warning,
+    so the scripts always work from wherever this folder lives.
+    """
+    raw = os.environ.get(key)
+    if not raw:
+        return Path(default)
+    path = Path(expand(raw))
+    if not must_exist(path):
+        print(f"warn: ignoring {key}={raw} (not found), using {default}", file=sys.stderr)
+        return Path(default)
+    return path
+
+
+def paths():
+    """Return (root, projects_dir, summary_file). Default root = the folder above scripts/."""
+    root = env_path("STATUS_ROOT", ROOT_DEFAULT, Path.is_dir)
+    load_env(root / ".env")
+    os.environ["STATUS_ROOT"] = str(root)  # so ${STATUS_ROOT} in other values means this root
+    return (root, env_path("STATUS_PROJECTS_DIR", root / "projects", Path.is_dir),
+            env_path("STATUS_SUMMARY_FILE", root / "summary.md", lambda p: p.parent.is_dir()))
+
+
+# ---------- value helpers ----------
 
 def as_text(value):
     if isinstance(value, (dt.date, dt.datetime)):
@@ -64,8 +146,128 @@ def as_text(value):
     return "" if value is None else str(value)
 
 
+def as_line(item):
+    """List item -> one string. YAML turns `- me: text` into {'me': 'text'}; undo that."""
+    if isinstance(item, dict):
+        return "; ".join(f"{as_text(k)}: {as_text(v)}" for k, v in item.items()).strip()
+    return as_text(item).strip()
+
+
+def to_date(value):
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00")).date()
+        except ValueError:
+            return None
+    return None
+
+
+def parse_hours_range(value):
+    """20, 7.5, '12-16', '~20h' -> (low, high); anything else -> None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return (float(value), float(value)) if value >= 0 else None
+    if isinstance(value, str):
+        m = re.fullmatch(r"\s*~?\s*(\d+(?:\.\d+)?)\s*(?:-\s*(\d+(?:\.\d+)?))?\s*h?\s*", value)
+        if m:
+            lo, hi = float(m.group(1)), float(m.group(2) or m.group(1))
+            if hi >= lo:
+                return lo, hi
+    return None
+
+
+def parse_hours(value):
+    """Hours as one number: a range becomes its midpoint; unparsable -> None."""
+    span = parse_hours_range(value)
+    return (span[0] + span[1]) / 2 if span else None
+
+
+def parse_deadline(item):
+    """'2026-11-15 what', {date: what} or a bare date -> (date | None, text)."""
+    if isinstance(item, dict) and len(item) == 1:
+        (key, value), = item.items()
+        return to_date(key) or to_date(as_text(key)), as_text(value).strip()
+    if isinstance(item, (dt.date, dt.datetime)):
+        return to_date(item), ""
+    m = DEADLINE_RE.match(as_text(item))
+    return (to_date(m.group(1)), m.group(2).strip()) if m else (None, as_text(item))
+
+
+def countdown(days):
+    if days == 0:
+        return "today"
+    return f"in {days}d" if days > 0 else f"{-days}d overdue"
+
+
+# ---------- safety ----------
+
+def redact(text):
+    """Replace anything that looks like a key, token or password. Returns (text, hits)."""
+    hits = 0
+    for rx in SECRET_RES:
+        text, n = rx.subn("[REDACTED]", text)
+        hits += n
+
+    def long_token(m):
+        nonlocal hits
+        s = m.group(0)
+        if re.search(r"[a-z]", s) and re.search(r"[A-Z]", s) and re.search(r"\d", s):
+            hits += 1
+            return "[REDACTED]"
+        return s
+
+    return LONG_TOKEN_RE.sub(long_token, text), hits
+
+
+def redact_all(value, hits):
+    if isinstance(value, str):
+        text, n = redact(value)
+        hits[0] += n
+        return text
+    if isinstance(value, list):
+        return [redact_all(v, hits) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_all(v, hits) for k, v in value.items()}
+    return value
+
+
+def git(args, cwd, timeout=GIT_TIMEOUT):
+    """Run git; return CompletedProcess, or None if git is missing or hangs."""
+    try:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def drift(repo, last_session):
+    """'' if the repo has no commits after last_session, else a short description."""
+    since = (last_session + dt.timedelta(days=1)).isoformat()
+    # skip this script's own "status YYYY-MM-DD" commits (matters when the repo is the status root itself)
+    auto = ["-E", "--invert-grep", f"--grep={AUTO_COMMIT_RE}"]
+    r = git(["rev-list", "--count", f"--since={since} 00:00", *auto, "HEAD"], repo)
+    if r is None or r.returncode != 0 or not r.stdout.strip().isdigit():
+        return ""
+    count = int(r.stdout.strip())
+    if not count:
+        return ""
+    latest = git(["log", "-1", "--format=%cs", *auto], repo)
+    latest = latest.stdout.strip() if latest and latest.returncode == 0 else "?"
+    return f"{count} commit{'s' if count > 1 else ''} since last session {last_session} (latest {latest})"
+
+
+# ---------- parse + validate ----------
+
 def parse(path):
     """Return (frontmatter dict, body str). Raises ValueError on bad format."""
+    size = path.stat().st_size
+    if size > MAX_FILE_BYTES:
+        raise ValueError(f"file is {size / 1024:.1f} KB (max {MAX_FILE_BYTES // 1024} KB), likely a chat dump")
     text = path.read_text(encoding="utf-8-sig")
     m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n(.*))?\Z", text, re.S)
     if not m:
@@ -79,28 +281,177 @@ def parse(path):
     return meta, (m.group(2) or "").strip()
 
 
-def validate(meta, body, folder):
+def validate(meta, body, folder, today):
     """Return a list of schema warnings (empty if clean)."""
     w = [f"missing '{k}'" for k in REQUIRED if k not in meta]
-    w += [f"unknown key '{k}'" for k in meta if k not in REQUIRED]
+    w += [f"unknown key '{k}'" for k in meta if k not in REQUIRED + OPTIONAL]
     if meta.get("project") is not None and str(meta["project"]) != folder:
         w.append(f"project '{meta['project']}' != folder '{folder}'")
-    if "status" in meta and meta["status"] not in STATUSES:
-        w.append(f"status '{meta['status']}' not in {'|'.join(STATUSES)}")
-    if "effort_estimate" in meta and meta["effort_estimate"] not in EFFORTS:
+    status = meta.get("status")
+    if "status" in meta and status not in STATUSES:
+        w.append(f"status '{status}' not in {'|'.join(STATUSES)}")
+    if "effort_estimate" in meta and meta["effort_estimate"] not in EFFORT_HOURS:
         w.append(f"effort_estimate '{meta['effort_estimate']}' not low|medium|high")
     p = meta.get("priority")
-    if "priority" in meta and not (isinstance(p, int) and 1 <= p <= 5):
+    if "priority" in meta and not (isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 5):
         w.append(f"priority '{p}' not an integer 1-5")
-    for key in ("next_actions", "blockers"):
+    for key in ("next_actions", "blockers", "deadlines"):
         if key in meta and not isinstance(meta[key], list):
             w.append(f"'{key}' is not a list")
-    if meta.get("status") == "blocked" and not meta.get("blockers"):
+    actions = meta.get("next_actions")
+    if isinstance(actions, list):
+        if len(actions) > MAX_ACTIONS:
+            w.append(f"{len(actions)} next_actions (max {MAX_ACTIONS})")
+        if not actions and status in ("active", "blocked"):
+            w.append("no next_actions on an open project")
+    if status == "blocked" and not meta.get("blockers"):
         w.append("status is blocked but blockers is empty")
+
+    updated, session = to_date(meta.get("last_updated")), to_date(meta.get("last_session"))
+    if "last_updated" in meta and not updated:
+        w.append(f"last_updated '{as_text(meta['last_updated'])}' is not ISO-8601")
+    if "last_session" in meta and not session:
+        w.append(f"last_session '{as_text(meta['last_session'])}' is not YYYY-MM-DD")
+    if updated and updated > today:
+        w.append(f"last_updated {updated} is in the future")
+    if session and session > today:
+        w.append(f"last_session {session} is in the future")
+    if updated and session and session > updated:
+        w.append(f"last_session {session} is after last_updated {updated}")
+    if isinstance(meta.get("deadlines"), list):
+        for item in meta["deadlines"]:
+            if not parse_deadline(item)[0]:
+                w.append(f"deadline '{as_line(item)}' does not start with YYYY-MM-DD")
+    if meta.get("hours_left") is not None and parse_hours(meta["hours_left"]) is None:
+        w.append(f"hours_left '{meta['hours_left']}' is not a number or range like 12-16")
+    if meta.get("repo") and not Path(str(meta["repo"])).is_dir():
+        w.append(f"repo '{meta['repo']}' not found")
+
     words = len(body.split())
     if words > MAX_BODY_WORDS:
         w.append(f"body has {words} words (max {MAX_BODY_WORDS})")
     return w
+
+
+def build_project(name, meta, body, today):
+    hits = [0]
+    meta = {k: v if k in NO_REDACT else redact_all(v, hits) for k, v in meta.items()}
+    body = redact_all(body, hits)
+    p = Project(name=name, meta=meta, body=body, secrets=hits[0])
+    p.warnings = validate(meta, body, name, today)
+    if p.secrets:
+        p.warnings.insert(0, f"{p.secrets} possible secret(s) redacted - remove them from the file")
+    meta.setdefault("project", name)
+
+    raw_actions = meta.get("next_actions") if isinstance(meta.get("next_actions"), list) else []
+    for item in raw_actions:
+        text = as_line(item)
+        m = OWNER_RE.match(text)
+        if text:
+            p.actions.append((m.group(1).lower(), text[m.end():]) if m else ("claude", text))
+    if isinstance(meta.get("blockers"), list):
+        p.blockers = [t for t in (as_line(b) for b in meta["blockers"]) if t]
+    if isinstance(meta.get("deadlines"), list):
+        p.deadlines = sorted(d for d in (parse_deadline(i) for i in meta["deadlines"]) if d[0])
+
+    if p.status == "done":
+        p.hours = 0.0
+    elif parse_hours(meta.get("hours_left")) is not None:
+        p.hours = parse_hours(meta["hours_left"])
+    else:
+        p.hours, p.hours_est = float(EFFORT_HOURS.get(meta.get("effort_estimate"), 16)), True
+
+    session = to_date(meta.get("last_session"))
+    if session and p.status in ("active", "blocked"):
+        p.stale_days = max(0, (today - session).days)
+        if meta.get("repo") and Path(str(meta["repo"])).is_dir():
+            p.drift = drift(Path(str(meta["repo"])), session)
+    p.security = [t for _, t in p.actions if SECURITY_RE.search(t)]
+    p.security += [t for t in p.blockers if SECURITY_RE.search(t)]
+    return p
+
+
+def load_projects(projects_dir, today, log=print):
+    """Read every projects/<name>/status.md. Returns (projects, issues, failed)."""
+    projects, issues, failed = [], {}, 0
+    folders = sorted(p for p in projects_dir.iterdir()
+                     if p.is_dir() and not p.name.startswith(("_", ".")))
+    for folder in folders:
+        name, path = folder.name, folder / "status.md"
+        if not path.is_file():
+            issues[name] = ["no status.md"]
+            log(f"  skip  {name}: no status.md")
+            continue
+        try:
+            meta, body = parse(path)
+        except (ValueError, OSError, UnicodeDecodeError) as e:
+            issues[name] = [f"unreadable: {e}"]
+            failed += 1
+            log(f"  FAIL  {name}: {e}")
+            continue
+        p = build_project(name, meta, body, today)
+        if p.warnings:
+            issues[name] = p.warnings
+        projects.append(p)
+        log(f"  {'warn' if p.warnings else 'ok':5} {name}" + (f": {'; '.join(p.warnings)}" if p.warnings else ""))
+    return projects, issues, failed
+
+
+# ---------- derived views ----------
+
+def sort_key(p):
+    return (STATUSES.index(p.status) if p.status in STATUSES else len(STATUSES),
+            p.priority or 99, p.name)
+
+
+def forecast_rows(projects):
+    """One line of work in sort order, workable projects first: (project, start_h, end_h)."""
+    open_ = sorted((p for p in projects if p.status in ("active", "blocked")),
+                   key=lambda p: (p.status == "blocked", p.priority or 99, p.name))
+    rows, clock = [], 0.0
+    for p in open_:
+        rows.append((p, clock, clock + p.hours))
+        clock += p.hours
+    return rows
+
+
+def compute_stats(projects, today):
+    open_ = [p for p in projects if p.status != "done"]
+    upcoming = sorted((d, p.name, t) for p in open_ for d, t in p.deadlines if d >= today)
+    return {
+        "projects": len(projects),
+        "by_status": Counter(p.status for p in projects),
+        "hours": sum(p.hours for p in open_),
+        "hours_est": sum(1 for p in open_ if p.hours_est),
+        "owners": Counter(o for p in open_ for o, _ in p.actions),
+        "next_deadline": upcoming[0] if upcoming else None,
+    }
+
+
+def attention(projects, today):
+    """Ordered (label, text) items that need a look; only non-empty kinds appear."""
+    open_ = sorted((p for p in projects if p.status != "done"), key=sort_key)
+    items = []
+    for d, name, text in sorted((d, p.name, t) for p in open_ for d, t in p.deadlines):
+        days = (d - today).days
+        if days < 0:
+            items.append(("Overdue", f"{d} ({countdown(days)}) {name} - {text or 'deadline'}"))
+        elif days <= DUE_SOON_DAYS:
+            items.append(("Due", f"{d} ({countdown(days)}) {name} - {text or 'deadline'}"))
+    items += [("Drift", f"{p.name} - {p.drift}; status.md may be out of date") for p in open_ if p.drift]
+    items += [("Stale", f"{p.name} - no session for {p.stale_days}d")
+              for p in open_ if p.stale_days > STALE_DAYS]
+    items += [("Security", f"{p.name} - {t}") for p in open_ for t in p.security]
+    for owner, label in (("me", "Waiting on me"), ("client", "Waiting on client")):
+        for p in open_:
+            tasks = [t for o, t in p.actions if o == owner]
+            if tasks:
+                items.append((label, f"{p.name} - {'; '.join(tasks)}"))
+    return items
+
+
+def fmt_hours(h):
+    return f"{h:g}" if h == int(h) else f"{h:.1f}"
 
 
 def cell(value):
@@ -109,96 +460,181 @@ def cell(value):
     return as_text(value).replace("|", "/").replace("\n", " ").strip() or "-"
 
 
-def sort_key(meta):
-    status = meta.get("status")
-    prio = meta.get("priority")
-    return (
-        STATUSES.index(status) if status in STATUSES else len(STATUSES),
-        prio if isinstance(prio, int) else 99,
-        str(meta.get("project", "")),
-    )
+def action_text(owner, text):
+    return text if owner == "claude" else f"{owner}: {text}"
 
 
-def build_summary(rows, issues):
-    as_of = max((as_text(m.get("last_updated")) for m in rows), default="n/a")
-    counts = {s: sum(1 for m in rows if m.get("status") == s) for s in STATUSES}
+def build_summary(projects, issues, today):
+    s = compute_stats(projects, today)
+    status_part = ", ".join(f"{k} {s['by_status'][k]}" for k in STATUSES + ["?"] if s["by_status"][k])
+    est = f" ({s['hours_est']} estimated)" if s["hours_est"] else ""
+    owners = s["owners"]
     out = [
         "# Project status summary",
         "",
-        "Generated by scripts/aggregate.py. Do not edit by hand.",
-        f"Latest update: {as_of} | Projects: {len(rows)} | "
-        + " | ".join(f"{s}: {n}" for s, n in counts.items()),
-        "Priority 1 = highest. Sorted by status (blocked first), then priority.",
+        "Generated by scripts/aggregate.py. Do not edit by hand. Priority 1 = highest.",
+        f"As of {today} | {s['projects']} projects ({status_part or 'none'}) | "
+        f"~{fmt_hours(s['hours'])}h ahead{est} | {sum(owners.values())} open actions: "
+        f"me {owners['me']}, client {owners['client']}, claude {owners['claude']}",
         "",
     ]
-    if rows:
+    items = attention(projects, today)
+    if items:
+        out += ["## Needs attention", ""] + [f"- **{label}:** {cell(text)}" for label, text in items] + [""]
+
+    open_ = sorted((p for p in projects if p.status != "done"), key=sort_key)
+    if open_:
         out += [
-            "| P | Project | Status | Progress | Effort | Last session | Next actions | Blockers | Note |",
+            "## Projects",
+            "",
+            "| P | Project | Status | Progress | Hours | Last session | Next actions | Blockers | Note |",
             "|---|---|---|---|---|---|---|---|---|",
         ]
-        for m in sorted(rows, key=sort_key):
-            out.append("| " + " | ".join(cell(m.get(k)) for k in (
-                "priority", "project", "status", "progress", "effort_estimate",
-                "last_session", "next_actions", "blockers", "notes_for_planner",
+        for p in open_:
+            acts = [action_text(o, t) for o, t in p.actions[:TABLE_ACTIONS]]
+            if len(p.actions) > TABLE_ACTIONS:
+                acts.append(f"(+{len(p.actions) - TABLE_ACTIONS} more)")
+            hours = f"~{fmt_hours(p.hours)} est." if p.hours_est else fmt_hours(p.hours)
+            out.append("| " + " | ".join(cell(v) for v in (
+                p.priority or "?", p.name, p.status, p.meta.get("progress"), hours,
+                p.meta.get("last_session"), acts, p.blockers, p.meta.get("notes_for_planner"),
             )) + " |")
-    else:
+    elif not projects:
         out.append("_No projects yet. Add projects/<project>/status.md (see schema.md)._")
+
+    done = sorted((p for p in projects if p.status == "done"), key=lambda p: p.name)
+    if done:
+        out += ["", "## Done", ""]
+        out += [f"- {p.name} (last session {cell(p.meta.get('last_session'))}): "
+                f"{cell(p.meta.get('notes_for_planner'))}" for p in done]
     if issues:
         out += ["", "## Validation issues", ""]
-        out += [f"- `{name}`: {'; '.join(msgs)}" for name, msgs in sorted(issues.items())]
+        out += [f"- `{name}`: {cell('; '.join(msgs))}" for name, msgs in sorted(issues.items())]
     return "\n".join(out) + "\n"
 
 
+# ---------- output ----------
+
+def write_if_changed(path, text):
+    """Atomic write (temp file + replace). Returns True if the file changed."""
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        for attempt in range(3):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:  # file briefly locked by an editor or viewer
+                if attempt == 2:
+                    raise
+                time.sleep(0.3)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def commit(root, outputs, today):
+    """Commit projects/ and the outputs to the local repo in root. Never pushes."""
+    if not (root / ".git").is_dir():
+        return "no git repo in root, commit skipped"
+    targets = ["projects"] + [str(o.relative_to(root)) for o in outputs
+                              if o.is_file() and o.parent == root]
+    r = git(["add", "-A", "--", *targets], root)
+    if r is None or r.returncode != 0:
+        return "git add failed, commit skipped"
+    staged = git(["diff", "--cached", "--name-only"], root)
+    if staged is None or not staged.stdout.strip():
+        return "nothing to commit"
+    names = sorted({Path(f).parts[1] for f in staged.stdout.splitlines() if f.startswith("projects/")
+                    and len(Path(f).parts) > 2})
+    msg = f"status {today}" + (f": {', '.join(names)}" if names else ": summaries")
+    r = git(["commit", "-q", "-m", msg], root, timeout=30)
+    if r is None or r.returncode != 0:
+        return "git commit failed: " + (r.stderr.strip().splitlines()[-1] if r and r.stderr.strip() else "?")
+    return f"committed: {msg}"
+
+
+def push(files, dest):
+    """Copy the outputs to an rclone destination. Never fails the run; returns a log line."""
+    if not dest:
+        return "drive push skipped: STATUS_GDRIVE_DEST not set"
+    exe = shutil.which("rclone")
+    if not exe:
+        return "warn: drive push skipped: rclone not found"
+    for path in files:
+        try:
+            r = subprocess.run([exe, "copy", str(path), dest], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=PUSH_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"warn: drive push failed: {type(e).__name__}"
+        if r.returncode:
+            detail = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else f"exit {r.returncode}"
+            return f"warn: drive push failed: {detail}"
+    return f"pushed {len(files)} file(s) to {dest}"
+
+
+def safe_console():
+    # Piped output on Windows defaults to cp1252, which cannot print e.g. "ő": use UTF-8
+    # when piped, and never crash on an unprintable character.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Aggregate projects/*/status.md into summary.md.")
+    safe_console()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", help="status root (folder that holds projects/)")
+    ap.add_argument("--no-commit", action="store_true", help="skip the git commit")
+    ap.add_argument("--no-html", action="store_true", help="skip summary.html")
+    ap.add_argument("--no-push", action="store_true", help="skip the Google Drive copy")
+    ap.add_argument("--today", help="override today's date (YYYY-MM-DD), for testing")
     args = ap.parse_args()
     if args.root:
         os.environ["STATUS_ROOT"] = args.root
-    load_env(env_path("STATUS_ROOT", ROOT_DEFAULT) / ".env")
-    root = env_path("STATUS_ROOT", ROOT_DEFAULT)
-    projects_dir = env_path("STATUS_PROJECTS_DIR", root / "projects")
-    summary_file = env_path("STATUS_SUMMARY_FILE", root / "summary.md")
 
+    try:
+        today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
+    except ValueError:
+        print(f"ERROR: --today '{args.today}' is not YYYY-MM-DD")
+        return 2
+    root, projects_dir, summary_file = paths()
     if not projects_dir.is_dir():
         print(f"ERROR: projects dir not found: {projects_dir}")
-        return 1
+        return 2
 
-    rows, issues, failed = [], {}, 0
-    folders = sorted(p for p in projects_dir.iterdir() if p.is_dir())
-    for folder in folders:
-        path = folder / "status.md"
-        name = folder.name
-        if not path.is_file():
-            issues[name] = ["no status.md"]
-            print(f"  skip  {name}: no status.md")
-            continue
+    projects, issues, failed = load_projects(projects_dir, today)
+    outputs = [(summary_file, build_summary(projects, issues, today))]
+    if not args.no_html:
         try:
-            meta, body = parse(path)
-        except (ValueError, OSError, UnicodeDecodeError) as e:
-            issues[name] = [f"unreadable: {e}"]
-            failed += 1
-            print(f"  FAIL  {name}: {e}")
-            continue
-        warnings = validate(meta, body, name)
-        meta.setdefault("project", name)
-        if warnings:
-            issues[name] = warnings
-        rows.append(meta)
-        print(f"  {'warn' if warnings else 'ok':5} {name}" + (f": {'; '.join(warnings)}" if warnings else ""))
+            import calendar_sync
+            import report_html
+            calendar = calendar_sync.update(root / TASK_REGISTRY, projects, issues, today)
+            outputs.append((summary_file.with_suffix(".html"),
+                            report_html.build_html(projects, issues, today, calendar)))
+        except Exception as e:  # the planner summary must still be written
+            print(f"warn: summary.html skipped: {type(e).__name__}: {e}")
 
-    summary = build_summary(rows, issues)
-    old = summary_file.read_text(encoding="utf-8") if summary_file.is_file() else None
-    if summary == old:
-        print(f"summary unchanged: {summary_file}")
-    else:
+    for path, text in outputs:
         try:
-            summary_file.write_text(summary, encoding="utf-8", newline="\n")
+            print(f"{'wrote' if write_if_changed(path, text) else 'unchanged':9} {path}")
         except OSError as e:
-            print(f"ERROR: cannot write {summary_file}: {e}")
-            return 1
-        print(f"wrote {summary_file}")
-    print(f"{len(folders)} folders, {len(rows)} aggregated, {len(issues)} with issues, {failed} failed")
+            print(f"ERROR: cannot write {path}: {e}")
+            return 2
+    if not args.no_commit:
+        print(commit(root, [p for p, _ in outputs] + [root / TASK_REGISTRY], today))
+    if not args.no_push:
+        print(push([p for p, _ in outputs if p.is_file()], os.environ.get("STATUS_GDRIVE_DEST")))
+    print(f"{len(projects)} aggregated, {len(issues)} with issues, {failed} failed")
     return 1 if failed else 0
 
 
