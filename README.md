@@ -12,12 +12,13 @@ A lightweight Claude skill that keeps a machine-readable project status file so 
 ## Main description
 Writes a short, strict `status.md` (YAML frontmatter + brief body) for each project. An aggregator script then builds:
 
-- **`summary.md`** for a planner model: one table of all projects plus a **Needs attention** list (overdue and upcoming deadlines, security items, stale projects, drift, what waits on you or on a client).
-- **`summary.html`** for people: stats, an hours forecast, a priority map, an owner matrix, deadlines and one card per project. Plain HTML, no external scripts.
-- **A calendar list** inside `summary.html`: every deadline and open action gets a lasting serial number and a date, with copy-ready instructions for a calendar assistant, so re-running never creates duplicate events.
+- **`summary.md`** for a planner model: one table of all projects, a **Needs attention** list (overdue and upcoming deadlines, security items, stale projects, drift, what waits on you or on a client) and a 14-day trend table.
+- **`summary.html`** for people: stats, a countdown to the next deadline, an hours forecast, 8-week trends read from the status root's git history, a commit activity heatmap, a priority map, an owner matrix, a deadline runway and one card per project. Every chart has hover readouts and a table view. Plain HTML, no external scripts.
+- **A calendar list** inside `summary.html`: every deadline and open action gets a lasting serial number and a date, with copy-ready instructions for a calendar assistant, so re-running never creates duplicate events. Closed serials stay on a REMOVE list for 14 days and leave `tasks.json` after 30.
 
 ## What it checks for you
 - **Schema:** missing or unknown keys, wrong values, too many actions, body over 200 words.
+- **Writing rules:** one step and one owner per action (max 140 characters, no `;`-glued tasks), short `progress` and notes, a missing `hours_left` on open projects. A project without `hours_left` shows "unknown" as its forecast finish instead of a made-up date.
 - **Secrets:** anything that looks like a key, token or password is redacted in the summaries and the file is flagged.
 - **Security items:** actions or blockers mentioning `rotate`, `password`, `leak` and similar are listed first.
 - **Drift:** with `repo` set, commits newer than `last_session` mean the status is behind the code.
@@ -67,7 +68,11 @@ To rebuild them by hand:
 python ~/.claude/skills/status-writer/scripts/aggregate.py --root /absolute/path/to/status
 ```
 
-Other options: `--no-html` (summary.md only), `--today YYYY-MM-DD` (test against another date). See [schema.md](schema.md) for the exact file format and an example.
+Other options: `--quiet` (only warnings, failures and the result line), `--no-html` (summary.md only), `--today YYYY-MM-DD` (test against another date; never commits, copies or saves `tasks.json`). See [schema.md](schema.md) for the exact file format and an example.
+
+Helper scripts (all take `--root`):
+- `scripts/status_context.py <project>` prints what a status update needs in one call: the time, the old status, commits since the last session, open todo items and doc paths. The skill uses it to keep updates cheap.
+- `scripts/remove_project.py <project>` moves a dropped project to `projects/_archive/` (skipped by the aggregator, kept in git) and takes its tasks off the calendar list; `--restore` brings it back.
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  

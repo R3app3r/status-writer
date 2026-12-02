@@ -1,6 +1,7 @@
 """Aggregate projects/*/status.md into summary.md (planner) and summary.html (people).
 
-Usage:  python scripts/aggregate.py [--root STATUS_ROOT] [--no-commit] [--no-html] [--no-push] [--today YYYY-MM-DD]
+Usage:  python scripts/aggregate.py [--root STATUS_ROOT] [--no-commit] [--no-html] [--no-push] [--quiet]
+                                    [--today YYYY-MM-DD]
 Root: --root, else the STATUS_ROOT environment variable, else the folder above scripts/.
 Output depends only on the status files and today's date; files are rewritten
 only when their content changes, so same-day reruns are no-ops.
@@ -36,6 +37,11 @@ STATUSES = ["blocked", "active", "paused", "done"]  # also the sort order
 EFFORT_HOURS = {"low": 4, "medium": 16, "high": 40}  # fallback when hours_left is missing
 MAX_BODY_WORDS = 200
 MAX_ACTIONS = 5
+MAX_ACTION_CHARS = 140   # one step per action; longer ones are usually several tasks glued with ";"
+MAX_PROGRESS_CHARS = 120  # a short phrase or 0-100; the story belongs in the body
+MAX_NOTE_CHARS = 220     # notes_for_planner is one sentence
+HISTORY_DAYS = 56        # window of the trend charts and the summary's trend table
+TREND_DAYS = 14
 MAX_FILE_BYTES = 8 * 1024
 STALE_DAYS = 14
 DUE_SOON_DAYS = 14
@@ -268,7 +274,11 @@ def parse(path):
     size = path.stat().st_size
     if size > MAX_FILE_BYTES:
         raise ValueError(f"file is {size / 1024:.1f} KB (max {MAX_FILE_BYTES // 1024} KB), likely a chat dump")
-    text = path.read_text(encoding="utf-8-sig")
+    return parse_text(path.read_text(encoding="utf-8-sig"))
+
+
+def parse_text(text):
+    """Frontmatter + body from the text of a status.md (also used for past versions from git)."""
     m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n(.*))?\Z", text, re.S)
     if not m:
         raise ValueError("no YAML frontmatter between '---' lines")
@@ -304,6 +314,26 @@ def validate(meta, body, folder, today):
             w.append(f"{len(actions)} next_actions (max {MAX_ACTIONS})")
         if not actions and status in ("active", "blocked"):
             w.append("no next_actions on an open project")
+        for i, item in enumerate(actions, 1):
+            line = as_line(item)
+            m = OWNER_RE.match(line)
+            text = line[m.end():] if m else line
+            if len(text) > MAX_ACTION_CHARS:
+                w.append(f"action {i} is {len(text)} chars (max {MAX_ACTION_CHARS}): one step per action")
+            elif ";" in text and len(text) > 80:
+                w.append(f"action {i} bundles several tasks with ';': split it")
+            # Claude as the one doing the work; not claude.ai, Claude Code or a name like claude-status
+            if m and re.search(r"\bclaude\b(?!\.ai\b|[\w-]|\s+code\b)", text, re.I):
+                w.append(f"action {i} is '{m.group(1).lower()}:' but also names Claude: split the two owners")
+    progress = as_text(meta.get("progress"))
+    if len(progress) > MAX_PROGRESS_CHARS:
+        w.append(f"progress is {len(progress)} chars (max {MAX_PROGRESS_CHARS}): a short phrase or 0-100, "
+                 "details go in the body")
+    note = as_text(meta.get("notes_for_planner"))
+    if len(note) > MAX_NOTE_CHARS:
+        w.append(f"notes_for_planner is {len(note)} chars (max {MAX_NOTE_CHARS}): one sentence")
+    if status in ("active", "blocked") and meta.get("hours_left") is None:
+        w.append("no hours_left: hours are estimated from effort_estimate")
     if status == "blocked" and not meta.get("blockers"):
         w.append("status is blocked but blockers is empty")
 
@@ -366,8 +396,10 @@ def build_project(name, meta, body, today):
         p.stale_days = max(0, (today - session).days)
         if meta.get("repo") and Path(str(meta["repo"])).is_dir():
             p.drift = drift(Path(str(meta["repo"])), session)
-    p.security = [t for _, t in p.actions if SECURITY_RE.search(t)]
-    p.security += [t for t in p.blockers if SECURITY_RE.search(t)]
+    # only the clause that names the risk, not the whole action it was glued into
+    clauses = lambda t: [c.strip() for c in re.split(r";\s+", t) if c.strip()]
+    p.security = [c for _, t in p.actions for c in clauses(t) if SECURITY_RE.search(c)]
+    p.security += [c for t in p.blockers for c in clauses(t) if SECURITY_RE.search(c)]
     return p
 
 
@@ -464,7 +496,21 @@ def action_text(owner, text):
     return text if owner == "claude" else f"{owner}: {text}"
 
 
-def build_summary(projects, issues, today):
+def trend_lines(hist, projects, today):
+    """Markdown table: change over TREND_DAYS per project (hours, actions, status writes, repo commits)."""
+    import history
+    rows = history.trend_rows(hist, projects, today, TREND_DAYS)
+    if not rows:
+        return []
+    fmt = lambda v: "-" if v is None else fmt_hours(v) if isinstance(v, float) else str(v)
+    arrow = lambda a, b: f"{fmt(a)} -> {fmt(b)}" if a != b else fmt(b)
+    out = [f"## Trend (last {TREND_DAYS} days)", "",
+           "| Project | Hours ahead | Open actions | Status writes | Repo commits |", "|---|---|---|---|---|"]
+    out += [f"| {n} | {arrow(h0, h1)} | {arrow(a0, a1)} | {w} | {c} |" for n, h0, h1, a0, a1, w, c in rows]
+    return out + [""]
+
+
+def build_summary(projects, issues, today, hist=None):
     s = compute_stats(projects, today)
     status_part = ", ".join(f"{k} {s['by_status'][k]}" for k in STATUSES + ["?"] if s["by_status"][k])
     est = f" ({s['hours_est']} estimated)" if s["hours_est"] else ""
@@ -481,6 +527,8 @@ def build_summary(projects, issues, today):
     items = attention(projects, today)
     if items:
         out += ["## Needs attention", ""] + [f"- **{label}:** {cell(text)}" for label, text in items] + [""]
+    if hist is not None:
+        out += trend_lines(hist, projects, today)
 
     open_ = sorted((p for p in projects if p.status != "done"), key=sort_key)
     if open_:
@@ -593,14 +641,22 @@ def safe_console():
 def main():
     safe_console()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--root", help="status root (folder that holds projects/)")
+    ap.add_argument("--root", help="status root (folder that holds projects/); default: STATUS_ROOT")
     ap.add_argument("--no-commit", action="store_true", help="skip the git commit")
     ap.add_argument("--no-html", action="store_true", help="skip summary.html")
     ap.add_argument("--no-push", action="store_true", help="skip the Google Drive copy")
-    ap.add_argument("--today", help="override today's date (YYYY-MM-DD), for testing")
+    ap.add_argument("--today", help="override today's date (YYYY-MM-DD), for testing; never commits, "
+                                    "pushes or saves tasks.json, and the summaries show that date "
+                                    "until the next normal run")
+    ap.add_argument("--quiet", action="store_true",
+                    help="print only warnings, failures and the result line")
     args = ap.parse_args()
     if args.root:
         os.environ["STATUS_ROOT"] = args.root
+    if args.today:  # a test date must never reach git or Drive
+        args.no_commit = args.no_push = True
+    say = (lambda *a, **k: None) if args.quiet else print
+    notable = lambda msg: msg.startswith(("warn", "ERROR", "git", "no git"))
 
     try:
         today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
@@ -612,28 +668,38 @@ def main():
         print(f"ERROR: projects dir not found: {projects_dir}")
         return 2
 
-    projects, issues, failed = load_projects(projects_dir, today)
-    outputs = [(summary_file, build_summary(projects, issues, today))]
+    projects, issues, failed = load_projects(
+        projects_dir, today, log=(lambda m: m.lstrip().startswith("ok") or print(m)) if args.quiet else print)
+    try:
+        import history
+        hist = history.collect(root, projects, today, HISTORY_DAYS)
+    except Exception as e:  # trends are optional; never block the summaries
+        print(f"warn: history skipped: {type(e).__name__}: {e}")
+        hist = None
+    outputs = [(summary_file, build_summary(projects, issues, today, hist))]
     if not args.no_html:
         try:
             import calendar_sync
             import report_html
-            calendar = calendar_sync.update(root / TASK_REGISTRY, projects, issues, today)
+            calendar = calendar_sync.update(root / TASK_REGISTRY, projects, issues, today, save=not args.today)
             outputs.append((summary_file.with_suffix(".html"),
-                            report_html.build_html(projects, issues, today, calendar)))
+                            report_html.build_html(projects, issues, today, calendar, hist)))
         except Exception as e:  # the planner summary must still be written
             print(f"warn: summary.html skipped: {type(e).__name__}: {e}")
 
     for path, text in outputs:
         try:
-            print(f"{'wrote' if write_if_changed(path, text) else 'unchanged':9} {path}")
+            say(f"{'wrote' if write_if_changed(path, text) else 'unchanged':9} {path}")
         except OSError as e:
             print(f"ERROR: cannot write {path}: {e}")
             return 2
+    results = []
     if not args.no_commit:
-        print(commit(root, [p for p, _ in outputs] + [root / TASK_REGISTRY], today))
+        results.append(commit(root, [p for p, _ in outputs] + [root / TASK_REGISTRY], today))
     if not args.no_push:
-        print(push([p for p, _ in outputs if p.is_file()], os.environ.get("STATUS_GDRIVE_DEST")))
+        results.append(push([p for p, _ in outputs if p.is_file()], os.environ.get("STATUS_GDRIVE_DEST")))
+    for msg in results:
+        (print if notable(msg) else say)(msg)
     print(f"{len(projects)} aggregated, {len(issues)} with issues, {failed} failed")
     return 1 if failed else 0
 

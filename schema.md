@@ -33,20 +33,20 @@ Brief factual summary only (max 200 words). No chat history.
 | `project` | Exact project name, kebab-case, same as the folder name. |
 | `last_updated` | ISO-8601 timestamp of this write, e.g. `2026-11-02T14:30:00+01:00`. |
 | `status` | One of `active`, `blocked`, `paused`, `done`. Use `blocked` only if `blockers` is non-empty. |
-| `progress` | Integer 0-100, or a short phrase (`prototype works`, `in review`). |
-| `next_actions` | List of 1-5 concrete steps, most important first. Empty list only when `done`. See prefixes below. |
+| `progress` | Integer 0-100, or a short phrase (`prototype works`, `in review`), max 120 characters. What happened goes in the body. |
+| `next_actions` | List of 1-5 concrete steps, most important first. **One step and one owner per action, max 140 characters, no `;`-glued tasks.** Empty list only when `done`. See prefixes below. |
 | `blockers` | List of short strings; `[]` when none. |
 | `effort_estimate` | Remaining effort: `low`, `medium`, `high`. |
 | `priority` | Integer 1-5, **1 = highest**. |
 | `last_session` | Date of the last real work session, `YYYY-MM-DD`. |
-| `notes_for_planner` | One sentence the planner should know (risk, dependency). Put dates in `deadlines`. |
+| `notes_for_planner` | One sentence the planner should know (risk, dependency), max 220 characters. Put dates in `deadlines`. |
 
 ## Optional fields
 
 | Field | Rule |
 |---|---|
-| `repo` | Absolute path of the project's git repo. Enables the drift check (commits newer than `last_session`). |
-| `hours_left` | Remaining work in hours: a number (`20`) or a range (`12-16`, midpoint is used). Without it the aggregator estimates from `effort_estimate` (low 4, medium 16, high 40) and marks it "est.". |
+| `repo` | Absolute path of the project's git repo. Enables the drift check (commits newer than `last_session`) and the commit activity charts. |
+| `hours_left` | Remaining work in hours: a number (`20`) or a range (`12-16`, midpoint is used). Set it on every active or blocked project and re-estimate it at every write: the trend charts are built from it. Without it the aggregator estimates from `effort_estimate` (low 4, medium 16, high 40), marks it "est." and warns. |
 | `deadlines` | List of `YYYY-MM-DD what` strings. Only real dates something is due; not history. |
 
 ## next_actions prefixes

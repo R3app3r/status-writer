@@ -17,6 +17,7 @@ import aggregate as agg
 
 FUZZY = 0.6        # text similarity that still counts as the same task
 REMOVE_DAYS = 14   # how long a closed serial stays on the list, so it leaves the calendar
+PRUNE_DAYS = 30    # after this a closed serial leaves tasks.json; "next" never goes back, so no reuse
 TITLE_CHARS = 90
 
 RULES = """Rules:
@@ -76,6 +77,7 @@ def assign(registry, items, keep, today):
 
     def take(item, tid):
         tasks[tid].update(text=item.text, closed=None)
+        tasks[tid].pop("purged", None)  # a restored project's task is back on the list
         free.discard(tid)
         item.id = tid
 
@@ -104,6 +106,10 @@ def assign(registry, items, keep, today):
         if tasks[tid]["closed"] is None and tasks[tid]["project"] not in keep:
             tasks[tid]["closed"] = today.isoformat()
 
+    for tid in [t for t in free if tasks[t]["closed"]
+                and (today - dt.date.fromisoformat(tasks[t]["closed"])).days > PRUNE_DAYS]:
+        del tasks[tid]
+
 
 def title(text):
     return textwrap.shorten(text, TITLE_CHARS, placeholder="...")
@@ -114,7 +120,7 @@ def build_text(registry, items, today):
         who = f" | {i.who}" if i.who else ""
         return f"{i.date} | [{i.id}] {i.project}: {title(i.text)}{who}"
 
-    gone = [(tid, e) for tid, e in sorted(registry["tasks"].items()) if e["closed"]
+    gone = [(tid, e) for tid, e in sorted(registry["tasks"].items()) if e["closed"] and not e.get("purged")
             and (today - dt.date.fromisoformat(e["closed"])).days <= REMOVE_DAYS]
     deadlines = sorted((i for i in items if i.kind == "deadline"), key=lambda i: (i.date, i.id))
     planned = sorted((i for i in items if i.kind == "task"), key=lambda i: (i.date, i.id))
@@ -126,8 +132,11 @@ def build_text(registry, items, today):
     return "\n".join(out)
 
 
-def update(path, projects, issues, today, log=print):
-    """Update the registry and return the list, or None if serials can't be trusted right now."""
+def update(path, projects, issues, today, log=print, save=True):
+    """Update the registry and return the list, or None if serials can't be trusted right now.
+
+    save=False builds the list without writing tasks.json (test runs with a made-up date).
+    """
     try:
         registry = load(path)
     except (OSError, ValueError, AttributeError) as e:
@@ -136,6 +145,8 @@ def update(path, projects, issues, today, log=print):
     items = wanted(projects, today)
     # an unreadable status file must not close its project's serials
     assign(registry, items, set(issues) - {p.name for p in projects}, today)
+    if not save:
+        return build_text(registry, items, today)
     try:
         agg.write_if_changed(path, json.dumps(registry, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
     except OSError as e:
