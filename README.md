@@ -20,6 +20,7 @@ Writes a short, strict `status.md` (YAML frontmatter + brief body) for each proj
 - **Schema:** missing or unknown keys, wrong values, too many actions, body over 200 words.
 - **Writing rules:** one step and one owner per action (max 140 characters, no `;`-glued tasks), short `progress` and notes, a missing `hours_left` on open projects. A project without `hours_left` shows "unknown" as its forecast finish instead of a made-up date.
 - **Secrets:** anything that looks like a key, token or password is redacted in the summaries and the file is flagged.
+- **Hidden text and injected instructions:** the summaries are read by other models, so zero-width and bidi characters are removed and instruction-like text ("ignore all previous instructions", `system:` lines) is replaced with `[instruction removed]`; the file is flagged without quoting it.
 - **Security items:** actions or blockers mentioning `rotate`, `password`, `leak` and similar are listed first.
 - **Drift:** with `repo` set, commits newer than `last_session` mean the status is behind the code.
 - **Stale projects:** no session for 14 days.
@@ -73,6 +74,7 @@ Other options: `--quiet` (only warnings, failures and the result line), `--no-ht
 Helper scripts (all take `--root`):
 - `scripts/status_context.py <project>` prints what a status update needs in one call: the time, the old status, commits since the last session, open todo items and doc paths. The skill uses it to keep updates cheap.
 - `scripts/remove_project.py <project>` moves a dropped project to `projects/_archive/` (skipped by the aggregator, kept in git) and takes its tasks off the calendar list; `--restore` brings it back.
+- `scripts/doctor.py` checks that everything can run (Python, PyYAML, the status root and its folders, `tasks.json`, git, and rclone when `STATUS_GDRIVE_DEST` is set) and prints the fix for each problem. `--offline` skips the network request.
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  

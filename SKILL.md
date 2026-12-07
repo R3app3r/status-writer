@@ -4,7 +4,7 @@ description: Write or update a short project status.md for cross-model planning.
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.2"
+  version: "1.3"
 ---
 
 # Status Writer
@@ -47,7 +47,9 @@ $STATUS_ROOT/
    (prints only warnings, failures and the result line). If it prints `warn` or `FAIL` for this project, fix the
    file and run it again; the warnings name the rule (long or bundled actions, mixed owners, long progress or note,
    missing `hours_left`). If it reports "Drift" for this project, the status is behind the repo: re-check
-   `next_actions` and `progress`.
+   `next_actions` and `progress`. If it reports hidden characters or instruction-like text removed, clean the
+   file. If the aggregator itself fails to run, `python <skill-folder>/scripts/doctor.py --root "$STATUS_ROOT"`
+   names the cause and the fix.
 
 ## Rules
 - Folder name must equal the `project` field.

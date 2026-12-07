@@ -67,6 +67,12 @@ SECRET_RES = [
 ]
 LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])")  # paths/kebab names have separators
 NO_REDACT = {"repo"}  # filesystem paths, never shown as secrets
+# Status files are read by other models: drop invisible characters and defuse instruction-like text.
+HIDDEN_RE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
+INJECTION_RE = re.compile(
+    r"\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your)\b"
+    r"[^.\n]{0,20}\b(?:instructions?|rules|prompts?|guidelines)\b"
+    r"|^\s*(?:system|assistant|developer)\s*:|<\|im_(?:start|end)\|>|\byou are now\b", re.I | re.M)
 
 
 @dataclass
@@ -230,15 +236,21 @@ def redact(text):
     return LONG_TOKEN_RE.sub(long_token, text), hits
 
 
-def redact_all(value, hits):
+def redact_all(value, hits, where=""):
+    """Clean every string in value. hits = [secrets, hidden chars, fields with injected instructions]."""
     if isinstance(value, str):
-        text, n = redact(value)
+        text, hidden = HIDDEN_RE.subn("", value)
+        text, n = redact(text)
+        text, injected = INJECTION_RE.subn("[instruction removed]", text)
         hits[0] += n
+        hits[1] += hidden
+        if injected:
+            hits[2].append(where)
         return text
     if isinstance(value, list):
-        return [redact_all(v, hits) for v in value]
+        return [redact_all(v, hits, where) for v in value]
     if isinstance(value, dict):
-        return {k: redact_all(v, hits) for k, v in value.items()}
+        return {k: redact_all(v, hits, where) for k, v in value.items()}
     return value
 
 
@@ -364,11 +376,15 @@ def validate(meta, body, folder, today):
 
 
 def build_project(name, meta, body, today):
-    hits = [0]
-    meta = {k: v if k in NO_REDACT else redact_all(v, hits) for k, v in meta.items()}
-    body = redact_all(body, hits)
+    hits = [0, 0, []]
+    meta = {k: v if k in NO_REDACT else redact_all(v, hits, k) for k, v in meta.items()}
+    body = redact_all(body, hits, "body")
     p = Project(name=name, meta=meta, body=body, secrets=hits[0])
     p.warnings = validate(meta, body, name, today)
+    if hits[2]:  # never quote the text: the summary is read by models too
+        p.warnings.insert(0, f"instruction-like text removed from {', '.join(sorted(set(hits[2])))} - check the file")
+    if hits[1]:
+        p.warnings.insert(0, f"{hits[1]} hidden character(s) removed (zero-width or bidi) - check the file")
     if p.secrets:
         p.warnings.insert(0, f"{p.secrets} possible secret(s) redacted - remove them from the file")
     meta.setdefault("project", name)
