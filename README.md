@@ -43,7 +43,7 @@ Writes a short, strict `status.md` (YAML frontmatter + brief body) for each proj
 - Prefer kebab-case project names that match the folder name.
 
 ## Installation
-1. Clone into your Claude skills folder and install the one dependency (Python 3.10+, tested on 3.14):
+1. Clone into your Claude skills folder and install the one dependency (Python 3.10+, tested in CI on 3.10 to 3.14, Linux and Windows):
    ```bash
    git clone https://github.com/R3app3r/status-writer ~/.claude/skills/status-writer
    pip install -r ~/.claude/skills/status-writer/requirements.txt
@@ -69,12 +69,30 @@ To rebuild them by hand:
 python ~/.claude/skills/status-writer/scripts/aggregate.py --root /absolute/path/to/status
 ```
 
-Other options: `--quiet` (only warnings, failures and the result line), `--no-html` (summary.md only), `--today YYYY-MM-DD` (test against another date; never commits, copies or saves `tasks.json`). See [schema.md](schema.md) for the exact file format and an example.
+Other options: `--quiet` (only warnings, failures and the result line), `--no-html` (summary.md only), `--today YYYY-MM-DD` (test against another date; never commits, copies or saves `tasks.json`), `--version`. See [schema.md](schema.md) for the exact file format and an example.
+
+### Check files without writing anything
+
+```bash
+python ~/.claude/skills/status-writer/scripts/aggregate.py validate /absolute/path/to/status
+```
+
+`validate` runs every check above (schema, writing rules, secrets, hidden text) and writes nothing. It takes a `status.md`, a project folder, a `projects` folder or a status root; with no path it checks the projects of `--root` / `STATUS_ROOT`. Exit codes: `0` clean, `1` findings, `2` bad path or option. Options: `--json` (one object with every finding), `--quiet` (only files with findings), `--today YYYY-MM-DD`, `--no-repo-check` (for status files written on another machine).
+
+To check every status file before it is committed, add this as `.git/hooks/pre-commit` in a status root that is a git repo. It also guards the aggregator's own commit, so a file with findings stays uncommitted until it is fixed:
+
+```sh
+#!/bin/sh
+files=$(git diff --cached --name-only --diff-filter=ACM -- 'projects/*/status.md' | grep -v '^projects/[_.]')
+[ -z "$files" ] || exec python ~/.claude/skills/status-writer/scripts/aggregate.py validate $files
+```
 
 Helper scripts (all take `--root`):
 - `scripts/status_context.py <project>` prints what a status update needs in one call: the time, the old status, commits since the last session, open todo items and doc paths. The skill uses it to keep updates cheap.
 - `scripts/remove_project.py <project>` moves a dropped project to `projects/_archive/` (skipped by the aggregator, kept in git) and takes its tasks off the calendar list; `--restore` brings it back.
 - `scripts/doctor.py` checks that everything can run (Python, PyYAML, the status root and its folders, `tasks.json`, git, and rclone when `STATUS_GDRIVE_DEST` is set) and prints the fix for each problem. `--offline` skips the network request.
+
+Tests: `python -m unittest discover -s tests` (uses the sample status root in `tests/fixtures/root`). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  

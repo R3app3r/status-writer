@@ -2,11 +2,16 @@
 
 Usage:  python scripts/aggregate.py [--root STATUS_ROOT] [--no-commit] [--no-html] [--no-push] [--quiet]
                                     [--today YYYY-MM-DD]
+        python scripts/aggregate.py validate [PATH ...] [--root STATUS_ROOT] [--json] [--quiet]
+                                    [--today YYYY-MM-DD] [--no-repo-check]
 Root: --root, else the STATUS_ROOT environment variable, else the folder above scripts/.
 Output depends only on the status files and today's date; files are rewritten
 only when their content changes, so same-day reruns are no-ops.
 With STATUS_GDRIVE_DEST set (any rclone destination, e.g. a Google Drive remote), the outputs are then copied there.
 Exit codes: 0 ok, 1 a status file could not be read, 2 config or write error.
+validate checks status files against schema.md and writes nothing. PATH is a status.md, a project
+folder, a projects folder or a status root (default: the root's projects). Exit codes: 0 clean,
+1 findings, 2 bad path or option.
 """
 import argparse
 import datetime as dt
@@ -26,6 +31,7 @@ try:
 except ImportError:
     sys.exit("ERROR: PyYAML missing. Run: pip install pyyaml")
 
+__version__ = "1.4.0"
 ROOT_DEFAULT = Path(__file__).resolve().parent.parent
 
 REQUIRED = [
@@ -303,7 +309,26 @@ def parse_text(text):
     return meta, (m.group(2) or "").strip()
 
 
-def validate(meta, body, folder, today):
+def guard_warnings(hits):
+    """Warnings for what redact_all removed. Never quotes the text: the summary is read by models too."""
+    w = []
+    if hits[0]:
+        w.append(f"{hits[0]} possible secret(s) redacted - remove them from the file")
+    if hits[1]:
+        w.append(f"{hits[1]} hidden character(s) removed (zero-width or bidi) - check the file")
+    if hits[2]:
+        w.append(f"instruction-like text removed from {', '.join(sorted(set(hits[2])))} - check the file")
+    return w
+
+
+def clean_fields(meta, body):
+    """Redact secrets, hidden characters and injected instructions. Returns (meta, body, hits)."""
+    hits = [0, 0, []]
+    meta = {k: v if k in NO_REDACT else redact_all(v, hits, k) for k, v in meta.items()}
+    return meta, redact_all(body, hits, "body"), hits
+
+
+def validate(meta, body, folder, today, check_repo=True):
     """Return a list of schema warnings (empty if clean)."""
     w = [f"missing '{k}'" for k in REQUIRED if k not in meta]
     w += [f"unknown key '{k}'" for k in meta if k not in REQUIRED + OPTIONAL]
@@ -366,7 +391,7 @@ def validate(meta, body, folder, today):
                 w.append(f"deadline '{as_line(item)}' does not start with YYYY-MM-DD")
     if meta.get("hours_left") is not None and parse_hours(meta["hours_left"]) is None:
         w.append(f"hours_left '{meta['hours_left']}' is not a number or range like 12-16")
-    if meta.get("repo") and not Path(str(meta["repo"])).is_dir():
+    if check_repo and meta.get("repo") and not Path(str(meta["repo"])).is_dir():
         w.append(f"repo '{meta['repo']}' not found")
 
     words = len(body.split())
@@ -376,17 +401,9 @@ def validate(meta, body, folder, today):
 
 
 def build_project(name, meta, body, today):
-    hits = [0, 0, []]
-    meta = {k: v if k in NO_REDACT else redact_all(v, hits, k) for k, v in meta.items()}
-    body = redact_all(body, hits, "body")
+    meta, body, hits = clean_fields(meta, body)
     p = Project(name=name, meta=meta, body=body, secrets=hits[0])
-    p.warnings = validate(meta, body, name, today)
-    if hits[2]:  # never quote the text: the summary is read by models too
-        p.warnings.insert(0, f"instruction-like text removed from {', '.join(sorted(set(hits[2])))} - check the file")
-    if hits[1]:
-        p.warnings.insert(0, f"{hits[1]} hidden character(s) removed (zero-width or bidi) - check the file")
-    if p.secrets:
-        p.warnings.insert(0, f"{p.secrets} possible secret(s) redacted - remove them from the file")
+    p.warnings = guard_warnings(hits) + validate(meta, body, name, today)
     meta.setdefault("project", name)
 
     raw_actions = meta.get("next_actions") if isinstance(meta.get("next_actions"), list) else []
@@ -654,9 +671,97 @@ def safe_console():
                 stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-def main():
+# ---------- validate ----------
+
+def check_file(path, today, check_repo=True):
+    """Schema findings for one status file, as the aggregator would report them (empty = clean)."""
+    try:
+        meta, body = parse(path)
+    except (ValueError, OSError, UnicodeDecodeError) as e:
+        return [f"unreadable: {e}"]
+    meta, body, hits = clean_fields(meta, body)
+    return guard_warnings(hits) + validate(meta, body, path.parent.name, today, check_repo)
+
+
+def status_targets(spec):
+    """Status files named by a path: (path, exists). Raises FileNotFoundError for a bad path."""
+    spec = Path(spec)
+    if spec.is_file():
+        return [(spec, True)]
+    if not spec.is_dir():
+        raise FileNotFoundError(f"not found: {spec}")
+    if (spec / "status.md").is_file():
+        return [(spec / "status.md", True)]
+    if (spec / "projects").is_dir():  # a status root
+        spec = spec / "projects"
+    return [(f / "status.md", (f / "status.md").is_file()) for f in sorted(spec.iterdir())
+            if f.is_dir() and not f.name.startswith(("_", "."))]
+
+
+def validate_main(argv):
+    ap = argparse.ArgumentParser(prog="aggregate.py validate",
+                                 description="Check status files against schema.md; writes nothing.")
+    ap.add_argument("paths", nargs="*", help="status.md, project folder, projects folder or status root "
+                                             "(default: the projects of --root / STATUS_ROOT)")
+    ap.add_argument("--root", help="status root (folder that holds projects/); default: STATUS_ROOT")
+    ap.add_argument("--json", action="store_true", help="print one JSON object instead of text")
+    ap.add_argument("--quiet", action="store_true", help="print only files with findings and the result line")
+    ap.add_argument("--today", help="check dates against this day (YYYY-MM-DD) instead of today")
+    ap.add_argument("--no-repo-check", action="store_true",
+                    help="do not require the repo path to exist (status files from another machine)")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return 0 if e.code == 0 else 2
+    try:
+        today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
+    except ValueError:
+        print(f"ERROR: --today '{args.today}' is not YYYY-MM-DD", file=sys.stderr)
+        return 2
+    if args.root:
+        os.environ["STATUS_ROOT"] = args.root
+    specs = args.paths or [paths()[1]]
+    targets = []
+    try:
+        for spec in specs:
+            targets += status_targets(spec)
+    except FileNotFoundError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+
+    files = []
+    for path, exists in targets:
+        findings = check_file(path, today, not args.no_repo_check) if exists else ["no status.md"]
+        files.append({"path": str(path), "project": path.parent.name, "ok": not findings,
+                      "findings": findings})
+    bad = sum(not f["ok"] for f in files)
+    if args.json:
+        import json
+        print(json.dumps({"version": __version__, "today": today.isoformat(), "ok": not bad,
+                          "checked": len(files), "with_findings": bad, "files": files},
+                         indent=1, ensure_ascii=False))
+    else:
+        for f in files:
+            if f["ok"]:
+                if not args.quiet:
+                    print(f"ok    {f['path']}")
+                continue
+            print(f"FAIL  {f['path']}")
+            for msg in f["findings"]:
+                print(f"      - {msg}")
+        print(f"{len(files)} checked, {bad} with findings")
+    return 1 if bad else 0
+
+
+def main(argv=None):
     safe_console()
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["validate"]:
+        return validate_main(argv[1:])
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 epilog="Subcommand: validate [PATH ...] checks status files without "
+                                        "writing anything (validate --help).")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--root", help="status root (folder that holds projects/); default: STATUS_ROOT")
     ap.add_argument("--no-commit", action="store_true", help="skip the git commit")
     ap.add_argument("--no-html", action="store_true", help="skip summary.html")
@@ -666,7 +771,7 @@ def main():
                                     "until the next normal run")
     ap.add_argument("--quiet", action="store_true",
                     help="print only warnings, failures and the result line")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.root:
         os.environ["STATUS_ROOT"] = args.root
     if args.today:  # a test date must never reach git or Drive

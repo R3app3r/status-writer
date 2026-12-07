@@ -4,7 +4,7 @@ description: Write or update a short project status.md for cross-model planning.
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.3"
+  version: "1.4"
 ---
 
 # Status Writer
@@ -12,8 +12,8 @@ metadata:
 Write a short, strict `status.md` that other models can read cheaply.
 
 ## Configuration
-This skill folder ships the format (`schema.md`) and the scripts (`scripts/aggregate.py`, plus `report_html.py`
-and `calendar_sync.py`, which it calls).  
+This skill folder ships the format (`schema.md`) and the scripts (`scripts/aggregate.py`, plus `history.py`,
+`report_html.py` and `calendar_sync.py`, which it calls, and the helpers `status_context.py` and `doctor.py`).  
 Status data lives in `STATUS_ROOT`, an environment variable holding the absolute path of the status folder.  
 If it is unset, ask the user once for the path and remember it for the session.
 

@@ -386,7 +386,8 @@ def tiles(stats, projects, today, hist):
 
     est = f"range {agg.fmt_hours(lo)}-{agg.fmt_hours(hi)} / " + (
         f'{stats["hours_est"]} estimated' if stats["hours_est"] else "all from hours_left")
-    hours_meter = (f'<div class="meter" {tipped(f"{agg.fmt_hours(ready)} h workable now of {agg.fmt_hours(stats["hours"])} h")}>'
+    ready_tip = f"{agg.fmt_hours(ready)} h workable now of {agg.fmt_hours(stats['hours'])} h"
+    hours_meter = (f'<div class="meter" {tipped(ready_tip)}>'
                    f'<i style="width:{ready / total * 100:.1f}%;background:var(--chrome)"></i></div>')
     owner_meter = '<div class="meter">' + "".join(
         f'<i style="width:{own[o] / acts * 100:.1f}%;background:{c}" {tipped(f"{name}: {own[o]} open actions")}></i>'
