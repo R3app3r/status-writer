@@ -4,7 +4,7 @@ description: Write or update a short project status.md for cross-model planning.
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.4"
+  version: "1.4.0"
 ---
 
 # Status Writer

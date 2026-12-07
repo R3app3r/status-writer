@@ -55,6 +55,14 @@ Writes a short, strict `status.md` (YAML frontmatter + brief body) for each proj
 
 The skill folder holds the format (`schema.md`) and the scripts; `STATUS_ROOT` holds only your data (`projects/`, the summaries and `tasks.json`).
 
+**Or as a Claude Code plugin** (instead of step 1; the repository is a one-plugin marketplace):
+```bash
+claude plugin marketplace add R3app3r/status-writer
+claude plugin install status-writer@status-writer
+pip install "pyyaml>=6"
+```
+Inside Claude Code the same is `/plugin marketplace add R3app3r/status-writer`, then `/plugin install status-writer@status-writer`. Step 2 still applies.
+
 **Optional extras, both off unless you set them up:**
 - If `STATUS_ROOT` is a git repo, each run commits the status files locally (never pushes). Skip with `--no-commit`.
 - With `STATUS_GDRIVE_DEST` set to an rclone destination, each run copies the summaries there, for example to Google Drive for reading on a phone. Skip with `--no-push`.

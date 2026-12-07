@@ -6,6 +6,7 @@
 - `aggregate.py --version`.
 - Fixed: on Python 3.10 and 3.11, `summary.html` was skipped with a warning (a nested f-string that only 3.12 and later accept).
 - Tests (`python -m unittest discover -s tests`) with a sample status root: parsing, every schema limit, redaction, the hidden-text guard, ordering, hours, `validate`, and safe test runs (`--today` never commits or saves `tasks.json`). CI runs them on Python 3.10 to 3.14 (Ubuntu) and 3.10 and 3.13 (Windows).
+- Packaging: Claude Code plugin (`.claude-plugin/plugin.json` and a one-plugin `marketplace.json`). One version in `SKILL.md`, the script, the manifests and this file, checked in CI; a `vX.Y.Z` tag publishes a GitHub release with that version's notes. CI actions pinned to commit SHAs, read-only permissions, Dependabot for actions and pip.
 
 ## 1.3.0
 

@@ -1,0 +1,19 @@
+{
+  "name": "status-writer",
+  "owner": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "metadata": {
+    "description": "status-writer as a Claude Code plugin: one skill plus the aggregator scripts.",
+    "version": "1.4.0"
+  },
+  "plugins": [
+    {
+      "name": "status-writer",
+      "source": "./",
+      "description": "Short machine-readable project status files plus one aggregated summary for planning.",
+      "category": "productivity"
+    }
+  ]
+}

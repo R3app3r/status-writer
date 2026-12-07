@@ -1,0 +1,13 @@
+{
+  "name": "status-writer",
+  "version": "1.4.0",
+  "description": "Keep a short, machine-readable status.md per project and aggregate them into one summary.md for planner models and a summary.html for people. Python scripts validate the files and build the summaries.",
+  "author": {
+    "name": "Marton Rozsas",
+    "url": "https://github.com/R3app3r"
+  },
+  "homepage": "https://github.com/R3app3r/status-writer",
+  "repository": "https://github.com/R3app3r/status-writer",
+  "license": "MIT",
+  "keywords": ["status", "planning", "project-management", "handoff", "summary"]
+}
