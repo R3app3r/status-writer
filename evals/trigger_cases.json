@@ -1,0 +1,19 @@
+{
+  "skill": "status-writer",
+  "_note": "Positive prompts must load the skill; negative ones must not. owner names what should handle a negative prompt instead. Run: python .github/scripts/trigger_eval.py",
+  "positive": [
+    {"prompt": "update status"},
+    {"prompt": "Write status for this project."},
+    {"prompt": "Status update please, we just finished the checkout redesign."},
+    {"prompt": "We're done for today. Record where this project stands for the planner."},
+    {"prompt": "Refresh the status.md for this repo with today's work."},
+    {"prompt": "The migration is finished; write the project status so another model can pick it up."}
+  ],
+  "negative": [
+    {"prompt": "What's the git status of this repo?", "owner": "git"},
+    {"prompt": "Did the CI run on main pass?", "owner": "gh / CI"},
+    {"prompt": "Write a README for this project.", "owner": "none"},
+    {"prompt": "Which HTTP status code means not found?", "owner": "none (a question)"},
+    {"prompt": "Add a status badge to the README.", "owner": "none"}
+  ]
+}

@@ -100,7 +100,7 @@ Helper scripts (all take `--root`):
 - `scripts/remove_project.py <project>` moves a dropped project to `projects/_archive/` (skipped by the aggregator, kept in git) and takes its tasks off the calendar list; `--restore` brings it back.
 - `scripts/doctor.py` checks that everything can run (Python, PyYAML, the status root and its folders, `tasks.json`, git, and rclone when `STATUS_GDRIVE_DEST` is set) and prints the fix for each problem. `--offline` skips the network request.
 
-Tests: `python -m unittest discover -s tests` (uses the sample status root in `tests/fixtures/root`). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Tests: `python -m unittest discover -s tests` (uses the sample status root in `tests/fixtures/root`). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Trigger evals for the skill description: [evals/README.md](evals/README.md). What it reads, writes and sends: [SECURITY.md](SECURITY.md).
 
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  
