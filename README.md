@@ -2,6 +2,8 @@
 
 A lightweight Claude skill that keeps a machine-readable project status file so other models or sessions can plan work without re-reading long chat history.
 
+**Safe to hand to another model.** The summaries are written to be read by other models, so the aggregator cleans what goes into them: anything that looks like a key, token or password is redacted, hidden characters (zero-width, bidi) are removed, and instruction-like text such as "ignore all previous instructions" is replaced with `[instruction removed]`. Each affected file is flagged without quoting it. What the scripts read, write and send: [SECURITY.md](SECURITY.md).
+
 > [!TIP]
 > **Built to be cheap to run, for everyday use.**
 >
