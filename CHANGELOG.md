@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- SKILL.md no longer repeats `schema.md`, so each status write costs fewer tokens. The rules that are only in SKILL.md stay.
+- `summary.html`: the Claude colour in the owner charts has clearly more contrast with the background (5.9 to 1 instead of 3.8 to 1). Me and Client are a little lighter too, so the three stay easy to tell apart.
+- README: working over SSH. `SECURITY.md` and trigger evals for the skill description.
+
 ## 1.4.0
 
 - `aggregate.py validate [PATH ...]` checks status files against `schema.md` without writing anything: the same schema, writing-rule, secret and hidden-text checks as the aggregator. Exit codes `0` clean, `1` findings, `2` bad path or option; `--json`, `--quiet`, `--today`, `--no-repo-check`. The README shows a pre-commit hook built on it.

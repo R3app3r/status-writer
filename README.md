@@ -104,6 +104,17 @@ Helper scripts (all take `--root`):
 
 Tests: `python -m unittest discover -s tests` (uses the sample status root in `tests/fixtures/root`). Changes are listed in [CHANGELOG.md](CHANGELOG.md). Trigger evals for the skill description: [evals/README.md](evals/README.md). What it reads, writes and sends: [SECURITY.md](SECURITY.md).
 
+## Working over SSH
+Nothing needs a screen. Everything is written to `STATUS_ROOT`: read `summary.md` in the terminal, and copy `summary.html` when you want the charts. Run the `scp` line on your own computer:
+
+```bash
+python ~/.claude/skills/status-writer/scripts/aggregate.py validate "$STATUS_ROOT" --json   # every finding as JSON
+cat "$STATUS_ROOT/summary.md"
+scp me@server:/absolute/path/to/status/summary.html .   # one file, opens offline
+```
+
+`--json` belongs to `validate`; the normal run prints text, and `--quiet` keeps it to the warnings and the result line.
+
 ## Author
 Marton Rozsas · marton.rozsas@gmail.com  
 Feedback and issue reports are welcome.

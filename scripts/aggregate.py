@@ -31,7 +31,7 @@ try:
 except ImportError:
     sys.exit("ERROR: PyYAML missing. Run: pip install pyyaml")
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 ROOT_DEFAULT = Path(__file__).resolve().parent.parent
 
 REQUIRED = [

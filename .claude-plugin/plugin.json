@@ -1,6 +1,6 @@
 {
   "name": "status-writer",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Keep a short, machine-readable status.md per project and aggregate them into one summary.md for planner models and a summary.html for people. Python scripts validate the files and build the summaries.",
   "author": {
     "name": "Marton Rozsas",

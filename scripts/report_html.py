@@ -34,7 +34,7 @@ CSS = """
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
   --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
   --good: #0ca30c; --warn: #fab219; --serious: #ec835a; --crit: #d03b3b; --info: #5ad1ff;
-  --own-me: #dfe7f3; --own-client: #9aaccb; --own-claude: #5f7396;
+  --own-me: #f2f6fc; --own-client: #b4c3dc; --own-claude: #7f93b8;
   --seq0: #13203a; --seq1: #184f95; --seq2: #256abf; --seq3: #3987e5; --seq4: #86b6ef;
   --f-ui: "Bahnschrift", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --f-num: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "SFMono-Regular", Menlo, monospace;

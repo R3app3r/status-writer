@@ -4,7 +4,7 @@ description: Write or update a short project status.md for cross-model planning.
 license: MIT
 metadata:
   author: Marton Rozsas
-  version: "1.4.0"
+  version: "1.4.1"
 ---
 
 # Status Writer
@@ -52,33 +52,14 @@ $STATUS_ROOT/
    names the cause and the fix.
 
 ## Rules
-- Folder name must equal the `project` field.
-- Body: at most 200 words (the Todo/Playbook/Milestones lines included), facts only. No chat history, reasoning
-  or code dumps. Only the schema's keys: the doc pointers go in the body.
-- `priority`: integer 1-5, 1 = highest.
-- `status: blocked` requires at least one item in `blockers`.
-- `last_updated` = the time from step 1. `last_session` = today (`YYYY-MM-DD`).
-- `next_actions`: 1-5 concrete steps, most important first. Start an action with `me:` when the
-  user must do it (decide, post, log in, shoot photos) and `client:` when it waits on the client.
-  No prefix = a Claude session can do it.
-  - **One step per action, at most 140 characters.** Never glue tasks with `;`. If there are more
-    than five, keep the five that matter now; the rest live in the todo doc the body points to.
-  - **One owner per action.** "me: drop the PDF in, then Claude fills the table" is two actions:
-    `me: drop the PDF in` and `Fill the table from the PDF (after the me: step)`.
-  - A security step stands alone, so the summary lists that step and nothing else.
-- `progress`: a short phrase or 0-100, at most 120 characters (`beta out, collecting feedback`).
-  What happened goes in the body, not here.
-- `notes_for_planner`: one sentence, at most 220 characters: the risk or dependency a planner must know.
-- `hours_left`: always set it on an active or blocked project, and **re-estimate it on every write**
-  (lower it as work gets done, raise it when scope grows). The trend charts and the forecast are built
-  from it; without it the project shows as "estimated" and its line stays flat.
-- `deadlines`: drop a deadline once it has passed and been dealt with; overdue ones stay until they are.
-- Security items: say `rotate`, `secret`, `password`, `credential`, `leak` or `exposed` plainly so
-  the summary lists them. Never write a key, token or password into the file.
-- Optional keys, fill when known: `repo` (absolute repo path; enables the drift check and the
-  commit activity chart), `hours_left` (number or `12-16`, see above), `deadlines`
-  (`- YYYY-MM-DD what`; real due dates only, not history). Keep dates out of `notes_for_planner`
-  when they belong in `deadlines`.
+`schema.md` has the format, the limits and the prefixes. On top of it:
+- `last_updated` is the time from step 1, `last_session` is today.
+- More than five next actions: keep the five that matter now; the rest live in the todo doc the body points to.
+- Split an action with two owners: "me: drop the PDF in, then Claude fills the table" becomes `me: drop the PDF in` and
+  `Fill the table from the PDF (after the me: step)`. A security step stands alone.
+- `hours_left`: lower it as work gets done, raise it when the scope grows; the trend charts stay flat otherwise.
+- `deadlines`: drop one when it has passed and been dealt with; an overdue one stays until then.
+- The three pointer lines count towards the 200 words of the body. They are not frontmatter keys.
 - Write only when the user asks or real work has ended. Never write on every turn.
 
 ## No file access (claude.ai chat)

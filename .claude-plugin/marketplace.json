@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "status-writer as a Claude Code plugin: one skill plus the aggregator scripts.",
-    "version": "1.4.0"
+    "version": "1.4.1"
   },
   "plugins": [
     {
